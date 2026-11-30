@@ -132,7 +132,7 @@ class GuidanceWorker(context: Context, params: WorkerParameters) : CoroutineWork
             val all = inputs.history + listOfNotNull(night)
             val thisWeekNights = all.filter { !it.day.isBefore(today.minusDays(6)) }
             val lastWeekNights = all.filter { it.day.isBefore(today.minusDays(6)) && !it.day.isBefore(today.minusDays(13)) }
-            val days = db.activityDailyDao().recentReal(limit = 15)
+            val days = db.activityDailyDao().recentReal(limit = 15).map(com.pulseloop.health.accuracy.AccuracyCorrections.load(db)::day)
             fun stepsBetween(fromDaysAgo: Long, toDaysAgo: Long): List<Int> {
                 val from = today.minusDays(fromDaysAgo).atStartOfDay(zone).toInstant().toEpochMilli()
                 val to = today.minusDays(toDaysAgo).atStartOfDay(zone).toInstant().toEpochMilli()
@@ -184,7 +184,8 @@ class GuidanceWorker(context: Context, params: WorkerParameters) : CoroutineWork
             val device = db.deviceDao().currentReal()
             val buckets = db.activityBucketDao().byDay(todayStart)
             val fresh = device?.lastSyncAt?.let { now - it <= 40 * 60_000L } == true && buckets.isNotEmpty()
-            val lastHour = buckets.filter { it.startEpoch >= now - 3_600_000L }.sumOf { it.steps }
+            val lastHour = com.pulseloop.health.accuracy.AccuracyCorrections.load(db)
+                .steps(buckets.filter { it.startEpoch >= now - 3_600_000L }.sumOf { it.steps })
             if (Nudges.inactive(local.hour, lastHour, fresh)) {
                 notify(ctx, ID_INACTIVE, tr("Time to move"), tr("Under 100 steps in the last hour. A few minutes on your feet helps your energy and your sleep."))
                 prefs.lastInactivityAt = now
@@ -192,7 +193,9 @@ class GuidanceWorker(context: Context, params: WorkerParameters) : CoroutineWork
         }
         if (prefs.activityProgress && !resting && prefs.lastProgressDay != today.toString()) {
             val goal = db.userGoalDao().get()?.steps ?: 0
-            val steps = db.activityDailyDao().byDay(todayStart)?.steps ?: 0
+            // Corrected like the Today card, so "x of your goal" matches what the app shows.
+            val steps = db.activityDailyDao().byDay(todayStart)?.steps
+                ?.let(com.pulseloop.health.accuracy.AccuracyCorrections.load(db)::steps) ?: 0
             Nudges.progress(local.hour, steps, goal)?.let { (title, body) ->
                 notify(ctx, ID_PROGRESS, title, body)
                 prefs.lastProgressDay = today.toString()
