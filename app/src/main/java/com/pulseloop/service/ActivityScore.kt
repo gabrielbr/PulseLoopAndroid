@@ -139,20 +139,40 @@ object ActivityScore {
         )
     }
 
-    /** Loads today's inputs from Room (real rows only) and computes the score. */
+    /**
+     * Loads today's inputs from Room (real rows only) and computes the score. Steps go through the
+     * accuracy check's correction, like every step count the app shows: the Today card read the
+     * corrected 8,080 next to a score built from the ring's raw 4,927 (2026-11-30).
+     */
     suspend fun load(db: PulseLoopDatabase, now: Long = System.currentTimeMillis(), zone: ZoneId = ZoneId.systemDefault()): Result? {
         val todayStart = Instant.ofEpochMilli(now).atZone(zone).toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli()
-        val daily = db.activityDailyDao().recentReal(limit = 8)
-        val today = daily.firstOrNull { it.date == todayStart }
-        val past = daily.filter { it.date < todayStart && it.steps > 0 }.sortedByDescending { it.date }.map { it.steps }
-        val buckets = db.activityBucketDao().byDay(todayStart)
-            .filterNot { com.pulseloop.data.DemoDataPolicy.isDemo(it.source) }
-            .map { it.startEpoch to it.steps }
         val workouts = db.activitySessionDao().finishedSince(now - 7 * 86_400_000L).mapNotNull { w ->
             val end = w.endedAt ?: return@mapNotNull null
             Workout(w.startedAt, (((end - w.startedAt) / 1000.0 - w.totalPauseSeconds) / 60.0).roundToInt())
         }
         val goal = db.userGoalDao().get()?.steps ?: com.pulseloop.data.entity.UserGoalEntity.DEFAULT_STEPS
-        return compute(Inputs(today?.steps, goal, past, buckets, workouts, now, zone))
+        return compute(inputsFrom(
+            daily = db.activityDailyDao().recentReal(limit = 8),
+            buckets = db.activityBucketDao().byDay(todayStart).filterNot { com.pulseloop.data.DemoDataPolicy.isDemo(it.source) },
+            corrections = com.pulseloop.health.accuracy.AccuracyCorrections.load(db),
+            goal = goal, workouts = workouts, todayStart = todayStart, now = now, zone = zone,
+        ))
+    }
+
+    /** Stored rows to score inputs, every step count through [corrections]. Pure, for the test. */
+    internal fun inputsFrom(
+        daily: List<com.pulseloop.data.entity.ActivityDailyEntity>,
+        buckets: List<com.pulseloop.data.entity.ActivityBucketEntity>,
+        corrections: com.pulseloop.health.accuracy.Corrections,
+        goal: Int,
+        workouts: List<Workout>,
+        todayStart: Long,
+        now: Long,
+        zone: ZoneId,
+    ): Inputs {
+        val days = daily.map(corrections::day)
+        val today = days.firstOrNull { it.date == todayStart }
+        val past = days.filter { it.date < todayStart && it.steps > 0 }.sortedByDescending { it.date }.map { it.steps }
+        return Inputs(today?.steps, goal, past, buckets.map { it.startEpoch to corrections.steps(it.steps) }, workouts, now, zone)
     }
 }

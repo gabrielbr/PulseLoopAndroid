@@ -314,7 +314,9 @@ class SleepViewModel(
             blocksCache.getOrPut(id) { db.sleepStageBlockDao().forSession(id) }
         // aggregateCoach/averageScore take a synchronous lookup; pre-warm the cache first.
         val goal = try { db.userGoalDao().get()?.sleepMinutes } catch (_: Exception) { null }
-        val steps = try { db.activityDailyDao().byDay(TimeUtil.startOfTodayLocal())?.steps } catch (_: Exception) { null }
+        val steps = try {
+            db.activityDailyDao().byDay(TimeUtil.startOfTodayLocal())?.steps?.let(AccuracyCorrections.load(db)::steps)
+        } catch (_: Exception) { null }
 
         // ── Today tile (never moves with Day-view navigation) ──
         val todayReference = TimeUtil.referenceNightLocal()
