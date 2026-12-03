@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.ExerciseSessionRecord
+import androidx.health.connect.client.records.HeartRateRecord
+import androidx.health.connect.client.records.metadata.DataOrigin
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
 import com.pulseloop.health.HealthConnectAvailability
@@ -39,8 +41,11 @@ object OtherDeviceWorkouts {
 
     val READ: String = HealthPermission.getReadPermission(ExerciseSessionRecord::class)
 
-    /** What the Activity tab asks for: the read, and background reading so a sync can notify. */
-    val REQUEST: Set<String> = setOf(READ, HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND)
+    /** The recording device's heart rate during an accepted workout ([heartRate]). */
+    val HEART_READ: String = HealthPermission.getReadPermission(HeartRateRecord::class)
+
+    /** What the Activity tab asks for: the reads, and background reading so a sync can notify. */
+    val REQUEST: Set<String> = setOf(READ, HEART_READ, HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND)
 
     /** Whether reading can work at all on this phone right now (Health Connect there, not in source mode). */
     fun applies(c: Context): Boolean =
@@ -48,6 +53,11 @@ object OtherDeviceWorkouts {
 
     suspend fun granted(c: Context): Boolean = applies(c) && runCatching {
         READ in HealthConnectClient.getOrCreate(c).permissionController.getGrantedPermissions()
+    }.getOrDefault(false)
+
+    /** Both reads this feature uses: the workouts, and the recording device's heart rate. */
+    suspend fun fullyGranted(c: Context): Boolean = applies(c) && runCatching {
+        HealthConnectClient.getOrCreate(c).permissionController.getGrantedPermissions().containsAll(setOf(READ, HEART_READ))
     }.getOrDefault(false)
 
     /** Workouts in [from]..[to] written by any app but PulseLoop. Empty when not allowed or unavailable. */
@@ -81,6 +91,63 @@ object OtherDeviceWorkouts {
             pages++
         } while (token != null && pages < 5)
         return out
+    }
+
+    /** The recording app's heart rate for one workout, and the app's name as the user knows it. */
+    data class DeviceHeart(val app: String, val samples: List<WorkoutHeart.Sample>)
+
+    /**
+     * Heart rate the app that recorded [sessionId] (an `hc-` workout) wrote for its window, read
+     * from Health Connect under **that app's package only** — never PulseLoop's own exports, never
+     * another app's. Null when the id isn't another app's workout, reading isn't allowed (or not in
+     * the background right now), or that app wrote no heart rate. 2026-12-03: a 57-minute gym
+     * session the Huawei recorded at 114 bpm average read 77 from two JRing background readings.
+     */
+    suspend fun heartRate(c: Context, sessionId: String, from: Long, to: Long): DeviceHeart? {
+        if (!sessionId.startsWith(HealthConnectSource.WORKOUT_ID_PREFIX) || !applies(c) || to <= from) return null
+        return runCatching {
+            val client = HealthConnectClient.getOrCreate(c)
+            if (HEART_READ !in client.permissionController.getGrantedPermissions()) return null
+            val recordId = sessionId.removePrefix(HealthConnectSource.WORKOUT_ID_PREFIX)
+            val pkg = client.readRecord(ExerciseSessionRecord::class, recordId).record.metadata.dataOrigin.packageName
+            if (pkg == c.packageName) return null
+            val samples = mutableListOf<WorkoutHeart.Sample>()
+            var token: String? = null
+            var pages = 0
+            do {
+                val response = client.readRecords(
+                    ReadRecordsRequest(
+                        HeartRateRecord::class,
+                        TimeRangeFilter.between(Instant.ofEpochMilli(from), Instant.ofEpochMilli(to)),
+                        dataOriginFilter = setOf(DataOrigin(pkg)), pageSize = 1000, pageToken = token,
+                    ),
+                )
+                response.records.forEach { r ->
+                    r.samples.forEach { s ->
+                        val at = s.time.toEpochMilli()
+                        if (at in from..to) samples += WorkoutHeart.Sample(at, s.beatsPerMinute.toDouble())
+                    }
+                }
+                token = response.pageToken
+                pages++
+            } while (token != null && pages < 10)
+            samples.takeIf { it.isNotEmpty() }?.let { DeviceHeart(HealthConnectSource.label(c, pkg), it.sortedBy { s -> s.atMs }) }
+        }.getOrNull()
+    }
+
+    /**
+     * An accepted `hc-` workout re-scored on the recording app's heart rate. Null when that heart
+     * rate can't be read now: the caller keeps what is stored rather than falling back to the ring
+     * (a background sync can't always read Health Connect, and must not undo a foreground read).
+     */
+    suspend fun rescored(
+        c: Context,
+        db: com.pulseloop.data.PulseLoopDatabase,
+        session: com.pulseloop.data.entity.ActivitySessionEntity,
+    ): com.pulseloop.data.entity.ActivitySessionEntity? {
+        val end = session.endedAt ?: return null
+        val heart = heartRate(c, session.id, session.startedAt, end) ?: return null
+        return ActivityAggregates.recompute(db, session, heart.samples)
     }
 
     /** Suggestions for [found], each offering its own type first. Pure, for tests. */

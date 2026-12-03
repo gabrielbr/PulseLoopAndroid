@@ -94,6 +94,8 @@ fun WorkoutSummaryScreen(
     var loaded by remember { mutableStateOf(false) }
     var points by remember { mutableStateOf<List<ActivityGpsPointEntity>>(emptyList()) }
     var hrSamples by remember { mutableStateOf<List<com.pulseloop.service.WorkoutHeart.Sample>>(emptyList()) }
+    /** The app whose heart rate this workout shows, when it isn't the ring's (an `hc-` workout). */
+    var heartSource by remember { mutableStateOf<String?>(null) }
     var profile by remember { mutableStateOf<com.pulseloop.data.entity.UserProfileEntity?>(null) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -117,6 +119,17 @@ fun WorkoutSummaryScreen(
         hrSamples = if (loaded == null) emptyList() else db.measurementDao()
             .range(com.pulseloop.ring.MeasurementKind.HEART_RATE.name, loaded.startedAt, loaded.endedAt ?: System.currentTimeMillis())
             .map { com.pulseloop.service.WorkoutHeart.Sample(it.timestamp, it.value) }
+        // A workout another device recorded shows that device's heart rate, and its stored
+        // average and calories are brought in line (the list row reads them).
+        val device = loaded?.endedAt?.let { end ->
+            com.pulseloop.service.OtherDeviceWorkouts.heartRate(context, loaded.id, loaded.startedAt, end)
+        }
+        heartSource = device?.app
+        if (loaded != null && device != null) {
+            hrSamples = device.samples
+            val rescored = com.pulseloop.service.ActivityAggregates.recompute(db, loaded, device.samples)
+            if (rescored != loaded) { db.activitySessionDao().upsert(rescored); session = rescored }
+        }
         profile = db.userProfileDao().get()
     }
 
@@ -158,7 +171,10 @@ fun WorkoutSummaryScreen(
                 IconButton(onClick = { confirmDelete = true }) { Icon(Icons.Filled.Delete, tr("Delete workout"), tint = PulseColors.danger) }
     }
     val corrections = rememberAccuracyCorrections()
-    val figures = remember(s, hrSamples, profile, corrections) { workoutFigures(s, durationSec, hrSamples, profile, corrections) }
+    // The ring's accuracy corrections are the ring's: another device's readings are shown as it sent them.
+    val figures = remember(s, hrSamples, profile, corrections, heartSource) {
+        workoutFigures(s, durationSec, hrSamples, profile, if (heartSource != null) com.pulseloop.health.accuracy.Corrections.NONE else corrections)
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
@@ -192,7 +208,7 @@ fun WorkoutSummaryScreen(
                 }
             }
         } else {
-            item { WorkoutHeartTab(figures, profile?.age) }
+            item { WorkoutHeartTab(figures, profile?.age, heartSource) }
         }
         corrections.describe(setOf(
             com.pulseloop.health.accuracy.ComparisonMetric.HR_REST, com.pulseloop.health.accuracy.ComparisonMetric.HR_ACTIVE,

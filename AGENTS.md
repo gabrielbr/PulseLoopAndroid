@@ -1469,7 +1469,11 @@ Rules a change must keep:
 - **Another device's workouts are suggestions too** (`OtherDeviceWorkouts`): read from Health
   Connect with a ring paired, never PulseLoop's own package, accepted under their `hc-` id so the
   export skips them, and they win over a ring guess for the same time. Off while Health Connect is
-  the data source (that importer already brings them in).
+  the data source (that importer already brings them in). **They are scored on the recording app's
+  heart rate** (`OtherDeviceWorkouts.heartRate`, read under that app's `DataOrigin` only, shown as
+  sent: the ring's corrections are the ring's). The ring's background log is only the fallback,
+  and the post-sync re-score leaves an `hc-` workout alone when Health Connect can't be read then,
+  rather than overwrite the device's figures with it.
 - **The heart rule is built for a 5-minute grid** (`heartSessions`): it survives a 12-minute dip
   and needs three raised readings and a raised average. Don't go back to ending a stretch on one
   low reading: that is what split strength sessions into pieces too short to count.

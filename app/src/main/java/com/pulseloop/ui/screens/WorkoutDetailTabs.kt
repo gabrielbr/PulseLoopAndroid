@@ -142,7 +142,7 @@ private fun FactRow(label: String, value: String, note: String? = null) {
 }
 
 @Composable
-internal fun WorkoutHeartTab(f: WorkoutFigures, age: Int?) {
+internal fun WorkoutHeartTab(f: WorkoutFigures, age: Int?, source: String? = null) {
     val heart = f.heart
     if (heart == null || f.curve.size < 2) {
         Column(Modifier.fillMaxWidth().lookCard().padding(20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -169,6 +169,13 @@ internal fun WorkoutHeartTab(f: WorkoutFigures, age: Int?) {
             if (f.workoutMinutes > 0 && heart.coveredMinutes < f.workoutMinutes * 0.6) {
                 Text(
                     trf("Readings cover {0} of {1} min.", heart.coveredMinutes.roundToInt().toString(), f.workoutMinutes.roundToInt().toString()),
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp), color = Look.textMuted,
+                )
+            }
+            // Whose readings these are, when they aren't the ring's.
+            if (source != null) {
+                Text(
+                    trf("Heart rate from {0}, which recorded this workout.", source),
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp), color = Look.textMuted,
                 )
             }

@@ -299,7 +299,9 @@ suspend fun ActivityDetection.accept(c: Context, db: PulseLoopDatabase, p: Activ
                 notes = trf("Recorded by {0}", p.external.app),
                 useGps = false,
             )
-            val summarized = ActivityAggregates.recompute(db, session)
+            // Another app's workout is scored on that app's heart rate when it can be read; the
+            // ring's background log is the fallback.
+            val summarized = OtherDeviceWorkouts.rescored(c, db, session) ?: ActivityAggregates.recompute(db, session)
             db.activitySessionDao().upsert(summarized)
             ActivityRollup.credit(db, summarized)
         }
