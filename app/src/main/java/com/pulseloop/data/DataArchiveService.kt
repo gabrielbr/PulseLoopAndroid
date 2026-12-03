@@ -125,6 +125,7 @@ object DataArchiveService {
                     lastGpsPointAt = c.longOrNull("lastGpsPointAt"),
                     stravaActivityId = c.longOrNull("stravaActivityId"),
                     createdAt = c.long("createdAt"), updatedAt = c.long("updatedAt"),
+                    steps = c.intOrNull("steps"), activeCalories = c.dblOrNull("activeCalories"),
                 )
             },
             activityGpsPoints = collect("activity_gps_points") { c ->
@@ -628,6 +629,7 @@ object DataArchiveService {
                     liveActivityID = as_.liveActivityID, lastSensorPollAt = as_.lastSensorPollAt,
                     lastGpsPointAt = as_.lastGpsPointAt, stravaActivityId = as_.stravaActivityId,
                     createdAt = as_.createdAt, updatedAt = as_.updatedAt,
+                    steps = as_.steps, activeCalories = as_.activeCalories,
                 ))
             }
             for (gp in archive.activityGpsPoints) {

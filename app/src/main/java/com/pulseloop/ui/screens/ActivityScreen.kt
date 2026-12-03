@@ -1000,7 +1000,7 @@ private fun OtherDeviceWorkoutsPrompt(onGranted: () -> Unit) {
     ) {
         Text(tr("Workouts from your other devices"), style = com.pulseloop.ui.theme.PulseType.title, color = PulseColors.textPrimary)
         Text(
-            tr("If a watch or another app records your workouts in Health Connect, PulseLoop can offer them here to add with a tap, with that device's heart rate."),
+            tr("If a watch or another app records your workouts in Health Connect, PulseLoop can offer them here to add with a tap, with that device's heart rate, calories and steps."),
             style = com.pulseloop.ui.theme.PulseType.body,
             color = PulseColors.textSecondary,
         )

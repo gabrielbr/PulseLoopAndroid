@@ -208,6 +208,7 @@ data class PulseArchive(
     val liveActivityID: String? = null, val lastSensorPollAt: Long? = null,
     val lastGpsPointAt: Long? = null, val stravaActivityId: Long? = null,
     val createdAt: Long, val updatedAt: Long,
+    val steps: Int? = null, val activeCalories: Double? = null,
 )
 
 @Serializable data class ActivityGpsPointDTO(

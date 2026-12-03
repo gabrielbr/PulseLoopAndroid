@@ -96,6 +96,8 @@ fun WorkoutSummaryScreen(
     var hrSamples by remember { mutableStateOf<List<com.pulseloop.service.WorkoutHeart.Sample>>(emptyList()) }
     /** The app whose heart rate this workout shows, when it isn't the ring's (an `hc-` workout). */
     var heartSource by remember { mutableStateOf<String?>(null) }
+    /** The app whose calories, steps and SpO₂ this workout shows, when it isn't the ring's. */
+    var figureSource by remember { mutableStateOf<String?>(null) }
     var profile by remember { mutableStateOf<com.pulseloop.data.entity.UserProfileEntity?>(null) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -119,16 +121,17 @@ fun WorkoutSummaryScreen(
         hrSamples = if (loaded == null) emptyList() else db.measurementDao()
             .range(com.pulseloop.ring.MeasurementKind.HEART_RATE.name, loaded.startedAt, loaded.endedAt ?: System.currentTimeMillis())
             .map { com.pulseloop.service.WorkoutHeart.Sample(it.timestamp, it.value) }
-        // A workout another device recorded shows that device's heart rate, and its stored
-        // average and calories are brought in line (the list row reads them).
+        // A workout another device recorded shows that device's own figures (heart rate, calories,
+        // steps, distance, SpO₂), and the stored session is brought in line (the list row reads it).
         val device = loaded?.endedAt?.let { end ->
-            com.pulseloop.service.OtherDeviceWorkouts.heartRate(context, loaded.id, loaded.startedAt, end)
+            com.pulseloop.service.OtherDeviceWorkouts.recorded(context, loaded.id, loaded.startedAt, end)
         }
-        heartSource = device?.app
+        heartSource = device?.takeIf { it.heart.isNotEmpty() }?.app
+        figureSource = device?.takeIf { it.totalKcal != null || it.activeKcal != null || it.steps != null || it.spo2.isNotEmpty() }?.app
         if (loaded != null && device != null) {
-            hrSamples = device.samples
-            val rescored = com.pulseloop.service.ActivityAggregates.recompute(db, loaded, device.samples)
-            if (rescored != loaded) { db.activitySessionDao().upsert(rescored); session = rescored }
+            if (device.heart.isNotEmpty()) hrSamples = device.heart
+            val rescored = com.pulseloop.service.OtherDeviceWorkouts.rescored(context, db, loaded, device)
+            if (rescored != null && rescored != loaded) { db.activitySessionDao().upsert(rescored); session = rescored }
         }
         profile = db.userProfileDao().get()
     }
@@ -198,7 +201,7 @@ fun WorkoutSummaryScreen(
         }
         item { WorkoutTabs(tab) { tab = it } }
         if (tab == 0) {
-            item { WorkoutSummaryTab(figures) }
+            item { WorkoutSummaryTab(figures, s.steps, s.avgSpO2, figureSource) }
             if (s.useGps) {
                 item { GpsBand(s, durationSec, units) }
                 item { WorkoutMapView(points = points) }
@@ -527,7 +530,9 @@ internal fun workoutFigures(
     val minutes = (durationSec ?: 0) / 60.0
     val resting = heartModel.restingCalories(minutes, profile?.sex, profile?.age, profile?.weightKg, profile?.heightCm)
     val total = s.calories
-    val active = if (total != null && resting != null && total > resting) total - resting else null
+    // The recording device's own active figure when it gave one; else total minus the resting estimate.
+    val active = s.activeCalories?.takeIf { total == null || it <= total }
+        ?: if (total != null && resting != null && total > resting) total - resting else null
     // One point per 15 s: a 1 Hz stream would draw thousands of segments for nothing.
     val curve = samples.filter { it.bpm in heartModel.MIN_BPM..heartModel.MAX_BPM }
         .groupBy { (it.atMs - s.startedAt) / 15_000L }

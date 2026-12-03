@@ -60,7 +60,7 @@ import com.pulseloop.data.entity.*
         LabResultEntity::class,
         ComparisonReadingEntity::class,
     ],
-    version = 39,
+    version = 40,
     exportSchema = false,
 )
 abstract class PulseLoopDatabase : RoomDatabase() {
@@ -737,6 +737,14 @@ abstract class PulseLoopDatabase : RoomDatabase() {
             }
         }
 
+        /** v40: a workout another device recorded keeps that device's steps and active calories. */
+        private val MIGRATION_39_40 = object : Migration(39, 40) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `activity_sessions` ADD COLUMN `steps` INTEGER")
+                db.execSQL("ALTER TABLE `activity_sessions` ADD COLUMN `activeCalories` REAL")
+            }
+        }
+
         private fun adoptStableMeasurementIdentities(db: SupportSQLiteDatabase) {
             db.execSQL("DROP INDEX IF EXISTS `index_measurements_kindRaw_timestamp_sourceRaw`")
             db.execSQL(
@@ -842,6 +850,7 @@ abstract class PulseLoopDatabase : RoomDatabase() {
                         MIGRATION_36_37,
                         MIGRATION_37_38,
                         MIGRATION_38_39,
+                        MIGRATION_39_40,
                     )
                     // Downgrades only (sideloading an older APK). A blanket destructive
                     // fallback would silently wipe every measurement, sleep session, and

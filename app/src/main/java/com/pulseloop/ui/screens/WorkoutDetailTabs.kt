@@ -89,7 +89,7 @@ internal fun WorkoutTabs(selected: Int, onSelect: (Int) -> Unit) {
 }
 
 @Composable
-internal fun WorkoutSummaryTab(f: WorkoutFigures) {
+internal fun WorkoutSummaryTab(f: WorkoutFigures, steps: Int? = null, avgSpO2: Double? = null, source: String? = null) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         // The one big number: what the workout burned. Active and resting sit under it, like a watch.
         Column(Modifier.fillMaxWidth().lookCard().padding(20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -121,6 +121,23 @@ internal fun WorkoutSummaryTab(f: WorkoutFigures) {
                 tr("Training load"),
                 f.trainingLoad?.roundToInt()?.toString() ?: "—",
                 note = if (f.trainingLoad != null) tr("Estimated from your heart rate") else null,
+            )
+            // Only when the device that recorded the workout counted them: a ring workout has no
+            // steps of its own, and a dash there would read as zero.
+            if (steps != null) {
+                HorizontalDivider(color = Look.border)
+                FactRow(tr("Steps"), "%,d".format(steps))
+            }
+            if (avgSpO2 != null) {
+                HorizontalDivider(color = Look.border)
+                FactRow(tr("Average SpO₂"), "${avgSpO2.roundToInt()}%")
+            }
+        }
+        if (source != null) {
+            Text(
+                trf("These figures come from {0}, which recorded this workout.", source),
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp), color = Look.textMuted,
+                modifier = Modifier.padding(horizontal = 4.dp),
             )
         }
     }

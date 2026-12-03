@@ -207,6 +207,10 @@ data class ActivitySessionEntity(
     val lastGpsPointAt: Long? = null,
     /** iOS #100: Strava activity ID after successful upload. null = not uploaded yet. */
     val stravaActivityId: Long? = null,
+    /** Steps in the workout, from the device that recorded it (`hc-` workouts); null = not known. */
+    val steps: Int? = null,
+    /** Active calories as that device reported them; null = estimated from [calories] (v40). */
+    val activeCalories: Double? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )
