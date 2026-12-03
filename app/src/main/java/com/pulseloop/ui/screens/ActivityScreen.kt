@@ -982,7 +982,9 @@ private fun OtherDeviceWorkoutsPrompt(onGranted: () -> Unit) {
     var tick by remember { mutableIntStateOf(0) }
     val show by produceState(false, tick, dismissed) {
         value = !dismissed && com.pulseloop.service.OtherDeviceWorkouts.applies(context) &&
-            !com.pulseloop.service.OtherDeviceWorkouts.granted(context)
+            // Asks again when only the workouts were allowed: a workout another device recorded
+            // is scored on that device's heart rate, which needs its own read.
+            !com.pulseloop.service.OtherDeviceWorkouts.fullyGranted(context)
     }
     val launcher = rememberLauncherForActivityResult(
         androidx.health.connect.client.PermissionController.createRequestPermissionResultContract(),
@@ -998,7 +1000,7 @@ private fun OtherDeviceWorkoutsPrompt(onGranted: () -> Unit) {
     ) {
         Text(tr("Workouts from your other devices"), style = com.pulseloop.ui.theme.PulseType.title, color = PulseColors.textPrimary)
         Text(
-            tr("If a watch or another app records your workouts in Health Connect, PulseLoop can offer them here to add with a tap."),
+            tr("If a watch or another app records your workouts in Health Connect, PulseLoop can offer them here to add with a tap, with that device's heart rate."),
             style = com.pulseloop.ui.theme.PulseType.body,
             color = PulseColors.textSecondary,
         )

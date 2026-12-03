@@ -15,7 +15,16 @@ import com.pulseloop.ring.MeasurementKind
  * for the same session is always safe.
  */
 object ActivityAggregates {
-    suspend fun recompute(db: PulseLoopDatabase, session: ActivitySessionEntity): ActivitySessionEntity {
+    /**
+     * [heart], when given, replaces the ring's heart-rate rows: a workout another device recorded
+     * is scored on that device's readings (OtherDeviceWorkouts.heartRate), not on the ring's
+     * background log, which may hold one short reading per half hour.
+     */
+    suspend fun recompute(
+        db: PulseLoopDatabase,
+        session: ActivitySessionEntity,
+        heart: List<WorkoutHeart.Sample>? = null,
+    ): ActivitySessionEntity {
         val end = session.endedAt ?: System.currentTimeMillis()
         val hrRows = db.measurementDao().range(MeasurementKind.HEART_RATE.name, session.startedAt, end)
             .filter { it.value > 0 }
@@ -34,13 +43,13 @@ object ActivityAggregates {
         } else null
         val distanceMeters = resolveDistanceMeters(session, acceptedCount, routeDistance)
 
-        val hrSamples = hrRows.map { WorkoutHeart.Sample(it.timestamp, it.value) }
+        val hrSamples = heart?.takeIf { it.isNotEmpty() } ?: hrRows.map { WorkoutHeart.Sample(it.timestamp, it.value) }
         val heart = WorkoutHeart.summary(hrSamples, end, profileEntity?.age)
         val calories = WorkoutMetricsEngine.calories(
             type = session.type,
             durationSeconds = duration,
             distanceMeters = distanceMeters,
-            hrSamples = hrRows.map { it.timestamp to it.value },
+            hrSamples = hrSamples.map { it.atMs to it.bpm },
             profile = MetricsProfileValues(sex = profileEntity?.sex, age = profileEntity?.age, weightKg = profileEntity?.weightKg),
         )
         return session.copy(

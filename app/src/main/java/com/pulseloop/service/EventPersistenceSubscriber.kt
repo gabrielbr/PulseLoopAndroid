@@ -492,6 +492,15 @@ class EventPersistenceSubscriber(
     private suspend fun reconcileRecentlyFinishedWorkouts() {
         val cutoff = System.currentTimeMillis() - ActivityAggregates.backfillWindowMillis
         for (session in db.activitySessionDao().finishedSince(cutoff)) {
+            // Another device's workout keeps that device's heart rate: re-read it, or leave the
+            // stored figures alone rather than overwrite them with the ring's background log.
+            // (In Health Connect source mode the import already put that heart rate in Room.)
+            if (session.id.startsWith(com.pulseloop.health.source.HealthConnectSource.WORKOUT_ID_PREFIX) &&
+                OtherDeviceWorkouts.applies(context)
+            ) {
+                OtherDeviceWorkouts.rescored(context, db, session)?.let { db.activitySessionDao().upsert(it) }
+                continue
+            }
             db.activitySessionDao().upsert(ActivityAggregates.recompute(db, session))
         }
     }
