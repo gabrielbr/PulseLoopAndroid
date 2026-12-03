@@ -64,3 +64,31 @@ reads in the same place as the gap note.
 | Caption | Kept: without it the numbers silently differ from the ring's other readings |
 | A source switch (ring vs watch) | Left out: the device that recorded the workout is the answer |
 | The Activity prompt | Reworded, not added; no extra tap |
+
+## Follow-up: the device's other figures (v40)
+
+The owner asked for the rest of what the watch recorded to be kept too. The Huawei showed 458 kcal
+total and 379 active for the session; PulseLoop showed its own estimate from the ring.
+
+`OtherDeviceWorkouts.recorded` now reads, under the same single `DataOrigin`:
+- total and active calories, steps and distance, through the aggregate API (only the part of each
+  record inside the workout's window counts);
+- SpO₂ readings.
+
+Each figure replaces the estimate only where the device wrote one (`withDevice`, unit-tested).
+
+Storage: a GPS route keeps its own distance. `activity_sessions` gains `steps` and `activeCalories`
+(DB v40, in the backup).
+
+UI:
+- **Summary tab:** Steps and Average SpO₂ rows appear only when the device gave them (a dash would
+  read as zero), with one muted line under the card, "These figures come from {app}, which recorded
+  this workout.", which names no figure the device didn't send.
+- **Activity prompt:** it asks for these reads too, and says so.
+
+- **ux-user-flows:** same entry points. States: device figures present (rows and caption), absent
+  (as before).
+- **impeccable:** existing FactRow and caption styles; 12sp muted caption. No P0–P2.
+- **graphic-design-fundamentals:** no new colours or sizes; the rows follow the existing order
+  (headline calories, then facts).
+- **less-is-more:** no empty rows; one caption for all device figures rather than a label per row.

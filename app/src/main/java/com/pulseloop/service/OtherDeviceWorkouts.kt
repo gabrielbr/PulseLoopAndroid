@@ -4,7 +4,14 @@ import android.content.Context
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.ExerciseSessionRecord
+import androidx.health.connect.client.aggregate.AggregateMetric
+import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
+import androidx.health.connect.client.records.DistanceRecord
 import androidx.health.connect.client.records.HeartRateRecord
+import androidx.health.connect.client.records.OxygenSaturationRecord
+import androidx.health.connect.client.records.StepsRecord
+import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
+import androidx.health.connect.client.request.AggregateRequest
 import androidx.health.connect.client.records.metadata.DataOrigin
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
@@ -44,8 +51,18 @@ object OtherDeviceWorkouts {
     /** The recording device's heart rate during an accepted workout ([heartRate]). */
     val HEART_READ: String = HealthPermission.getReadPermission(HeartRateRecord::class)
 
+    /** The recording device's own figures for an accepted workout ([recorded]). */
+    private val FIGURE_READS: Set<String> = setOf(
+        HEART_READ,
+        HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class),
+        HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class),
+        HealthPermission.getReadPermission(StepsRecord::class),
+        HealthPermission.getReadPermission(DistanceRecord::class),
+        HealthPermission.getReadPermission(OxygenSaturationRecord::class),
+    )
+
     /** What the Activity tab asks for: the reads, and background reading so a sync can notify. */
-    val REQUEST: Set<String> = setOf(READ, HEART_READ, HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND)
+    val REQUEST: Set<String> = setOf(READ, HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND) + FIGURE_READS
 
     /** Whether reading can work at all on this phone right now (Health Connect there, not in source mode). */
     fun applies(c: Context): Boolean =
@@ -55,9 +72,9 @@ object OtherDeviceWorkouts {
         READ in HealthConnectClient.getOrCreate(c).permissionController.getGrantedPermissions()
     }.getOrDefault(false)
 
-    /** Both reads this feature uses: the workouts, and the recording device's heart rate. */
+    /** Every read this feature uses: the workouts, and the recording device's own figures. */
     suspend fun fullyGranted(c: Context): Boolean = applies(c) && runCatching {
-        HealthConnectClient.getOrCreate(c).permissionController.getGrantedPermissions().containsAll(setOf(READ, HEART_READ))
+        HealthConnectClient.getOrCreate(c).permissionController.getGrantedPermissions().containsAll(setOf(READ) + FIGURE_READS)
     }.getOrDefault(false)
 
     /** Workouts in [from]..[to] written by any app but PulseLoop. Empty when not allowed or unavailable. */
@@ -93,61 +110,130 @@ object OtherDeviceWorkouts {
         return out
     }
 
-    /** The recording app's heart rate for one workout, and the app's name as the user knows it. */
-    data class DeviceHeart(val app: String, val samples: List<WorkoutHeart.Sample>)
-
     /**
-     * Heart rate the app that recorded [sessionId] (an `hc-` workout) wrote for its window, read
-     * from Health Connect under **that app's package only** — never PulseLoop's own exports, never
-     * another app's. Null when the id isn't another app's workout, reading isn't allowed (or not in
-     * the background right now), or that app wrote no heart rate. 2026-12-03: a 57-minute gym
-     * session the Huawei recorded at 114 bpm average read 77 from two JRing background readings.
+     * What the app that recorded one workout wrote for its window, read from Health Connect under
+     * **that app's package only** (never PulseLoop's own exports, never another app's). Each field is
+     * null when the device wrote none or reading that type isn't allowed.
      */
-    suspend fun heartRate(c: Context, sessionId: String, from: Long, to: Long): DeviceHeart? {
-        if (!sessionId.startsWith(HealthConnectSource.WORKOUT_ID_PREFIX) || !applies(c) || to <= from) return null
-        return runCatching {
-            val client = HealthConnectClient.getOrCreate(c)
-            if (HEART_READ !in client.permissionController.getGrantedPermissions()) return null
-            val recordId = sessionId.removePrefix(HealthConnectSource.WORKOUT_ID_PREFIX)
-            val pkg = client.readRecord(ExerciseSessionRecord::class, recordId).record.metadata.dataOrigin.packageName
-            if (pkg == c.packageName) return null
-            val samples = mutableListOf<WorkoutHeart.Sample>()
-            var token: String? = null
-            var pages = 0
-            do {
-                val response = client.readRecords(
-                    ReadRecordsRequest(
-                        HeartRateRecord::class,
-                        TimeRangeFilter.between(Instant.ofEpochMilli(from), Instant.ofEpochMilli(to)),
-                        dataOriginFilter = setOf(DataOrigin(pkg)), pageSize = 1000, pageToken = token,
-                    ),
-                )
-                response.records.forEach { r ->
-                    r.samples.forEach { s ->
-                        val at = s.time.toEpochMilli()
-                        if (at in from..to) samples += WorkoutHeart.Sample(at, s.beatsPerMinute.toDouble())
-                    }
-                }
-                token = response.pageToken
-                pages++
-            } while (token != null && pages < 10)
-            samples.takeIf { it.isNotEmpty() }?.let { DeviceHeart(HealthConnectSource.label(c, pkg), it.sortedBy { s -> s.atMs }) }
-        }.getOrNull()
+    data class DeviceWorkout(
+        /** The app's name as the user knows it ("Health Sync"). */
+        val app: String,
+        val heart: List<WorkoutHeart.Sample>,
+        val totalKcal: Double? = null,
+        val activeKcal: Double? = null,
+        val steps: Int? = null,
+        val distanceMeters: Double? = null,
+        val spo2: List<Double> = emptyList(),
+    ) {
+        val isEmpty: Boolean get() = heart.isEmpty() && totalKcal == null && activeKcal == null &&
+            steps == null && distanceMeters == null && spo2.isEmpty()
     }
 
     /**
-     * An accepted `hc-` workout re-scored on the recording app's heart rate. Null when that heart
-     * rate can't be read now: the caller keeps what is stored rather than falling back to the ring
+     * The recording device's own figures for an accepted `hc-` workout: heart rate, calories, steps,
+     * distance and SpO₂. Null when the id isn't another app's workout, Health Connect can't be read
+     * right now (a background sync may not be allowed to), or the device wrote nothing for it.
+     * 2026-12-03: a gym session the Huawei recorded at 114 bpm and 458 kcal read 77 bpm from two
+     * JRing background readings, and its calories from the ring's estimate.
+     */
+    suspend fun recorded(c: Context, sessionId: String, from: Long, to: Long): DeviceWorkout? {
+        if (!sessionId.startsWith(HealthConnectSource.WORKOUT_ID_PREFIX) || !applies(c) || to <= from) return null
+        return runCatching {
+            val client = HealthConnectClient.getOrCreate(c)
+            val granted = client.permissionController.getGrantedPermissions()
+            fun can(type: kotlin.reflect.KClass<out androidx.health.connect.client.records.Record>) =
+                HealthPermission.getReadPermission(type) in granted
+            val recordId = sessionId.removePrefix(HealthConnectSource.WORKOUT_ID_PREFIX)
+            val pkg = client.readRecord(ExerciseSessionRecord::class, recordId).record.metadata.dataOrigin.packageName
+            if (pkg == c.packageName) return null
+            val origin = setOf(DataOrigin(pkg))
+            val range = TimeRangeFilter.between(Instant.ofEpochMilli(from), Instant.ofEpochMilli(to))
+
+            val heart = mutableListOf<WorkoutHeart.Sample>()
+            if (can(HeartRateRecord::class)) readAll(client, HeartRateRecord::class, range, origin) { r ->
+                r.samples.forEach { s ->
+                    val at = s.time.toEpochMilli()
+                    if (at in from..to) heart += WorkoutHeart.Sample(at, s.beatsPerMinute.toDouble())
+                }
+            }
+            val spo2 = mutableListOf<Double>()
+            if (can(OxygenSaturationRecord::class)) readAll(client, OxygenSaturationRecord::class, range, origin) { r ->
+                if (r.time.toEpochMilli() in from..to) spo2 += r.percentage.value
+            }
+            // Totals through the aggregate API, which counts only the part of each record inside
+            // the window (a watch writes steps and calories as intervals that can straddle it).
+            suspend fun <T : Any> total(type: kotlin.reflect.KClass<out androidx.health.connect.client.records.Record>, metric: AggregateMetric<T>): T? =
+                if (!can(type)) null else runCatching {
+                    client.aggregate(AggregateRequest(setOf(metric), range, origin))[metric]
+                }.getOrNull()
+            DeviceWorkout(
+                app = HealthConnectSource.label(c, pkg),
+                heart = heart.sortedBy { it.atMs },
+                totalKcal = total(TotalCaloriesBurnedRecord::class, TotalCaloriesBurnedRecord.ENERGY_TOTAL)?.inKilocalories?.takeIf { it > 0 },
+                activeKcal = total(ActiveCaloriesBurnedRecord::class, ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL)?.inKilocalories?.takeIf { it > 0 },
+                steps = total(StepsRecord::class, StepsRecord.COUNT_TOTAL)?.toInt()?.takeIf { it > 0 },
+                distanceMeters = total(DistanceRecord::class, DistanceRecord.DISTANCE_TOTAL)?.inMeters?.takeIf { it > 0 },
+                spo2 = spo2,
+            ).takeUnless { it.isEmpty }
+        }.getOrNull()
+    }
+
+    private suspend fun <T : androidx.health.connect.client.records.Record> readAll(
+        client: HealthConnectClient,
+        type: kotlin.reflect.KClass<T>,
+        range: TimeRangeFilter,
+        origin: Set<DataOrigin>,
+        each: (T) -> Unit,
+    ) {
+        var token: String? = null
+        var pages = 0
+        do {
+            val response = client.readRecords(ReadRecordsRequest(type, range, dataOriginFilter = origin, pageSize = 1000, pageToken = token))
+            response.records.forEach(each)
+            token = response.pageToken
+            pages++
+        } while (token != null && pages < 10)
+    }
+
+    /**
+     * An accepted `hc-` workout re-scored on the recording device's own figures. Null when they
+     * can't be read now: the caller keeps what is stored rather than falling back to the ring
      * (a background sync can't always read Health Connect, and must not undo a foreground read).
      */
     suspend fun rescored(
         c: Context,
         db: com.pulseloop.data.PulseLoopDatabase,
         session: com.pulseloop.data.entity.ActivitySessionEntity,
+        /** Already read by the caller, to save a second Health Connect read. */
+        read: DeviceWorkout? = null,
     ): com.pulseloop.data.entity.ActivitySessionEntity? {
         val end = session.endedAt ?: return null
-        val heart = heartRate(c, session.id, session.startedAt, end) ?: return null
-        return ActivityAggregates.recompute(db, session, heart.samples)
+        val device = read ?: recorded(c, session.id, session.startedAt, end) ?: return null
+        val profile = db.userProfileDao().get()
+        val minutes = ((end - session.startedAt) / 1000.0 - session.totalPauseSeconds) / 60.0
+        val resting = WorkoutHeart.restingCalories(minutes, profile?.sex, profile?.age, profile?.weightKg, profile?.heightCm)
+        return withDevice(ActivityAggregates.recompute(db, session, device.heart), device, resting)
+    }
+
+    /**
+     * The device's own totals laid over a recomputed session. Each one replaces the app's estimate
+     * only where the device wrote it. Calories: its total; else its active plus the session's resting
+     * share; else the estimate stands. Pure, for tests.
+     */
+    fun withDevice(
+        s: com.pulseloop.data.entity.ActivitySessionEntity,
+        d: DeviceWorkout,
+        restingKcal: Double? = null,
+    ): com.pulseloop.data.entity.ActivitySessionEntity {
+        val total = d.totalKcal ?: d.activeKcal?.let { a -> restingKcal?.let { a + it } }
+        return s.copy(
+            calories = total ?: s.calories,
+            activeCalories = d.activeKcal ?: s.activeCalories,
+            steps = d.steps ?: s.steps,
+            distanceMeters = if (s.useGps) s.distanceMeters else d.distanceMeters ?: s.distanceMeters,
+            avgSpO2 = d.spo2.takeIf { it.isNotEmpty() }?.average() ?: s.avgSpO2,
+            latestSpO2 = d.spo2.lastOrNull() ?: s.latestSpO2,
+        )
     }
 
     /** Suggestions for [found], each offering its own type first. Pure, for tests. */
