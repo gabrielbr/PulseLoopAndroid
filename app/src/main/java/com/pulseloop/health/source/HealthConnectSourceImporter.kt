@@ -17,8 +17,6 @@ import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
 import androidx.health.connect.client.records.metadata.DataOrigin
-import androidx.health.connect.client.request.AggregateGroupByDurationRequest
-import androidx.health.connect.client.request.AggregateGroupByPeriodRequest
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
 import androidx.work.CoroutineWorker
@@ -36,10 +34,7 @@ import com.pulseloop.service.ActivityAggregates
 import com.pulseloop.service.ActivityRollup
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.time.Duration
 import java.time.Instant
-import java.time.LocalDateTime
-import java.time.Period
 import java.time.ZoneId
 import kotlin.reflect.KClass
 
@@ -74,7 +69,11 @@ object HealthConnectSourceImporter {
 
         val services = AppServices.get(context)
         val db = services.db
-        val window = HealthConnectSource.window(HealthConnectSource.lastImportAt(context), now)
+        // The history permission lets Health Connect serve more than the 30 days before the first
+        // grant; once it is held, one pass reaches back a year, then normal passes resume.
+        val history = HealthConnectSource.HISTORY_PERMISSION in granted && !HealthConnectSource.historyImported(context)
+        val window = if (history) (now - HealthConnectSource.HISTORY_DAYS * 86_400_000L)..now
+            else HealthConnectSource.window(HealthConnectSource.lastImportAt(context), now)
         val range = TimeRangeFilter.between(Instant.ofEpochMilli(window.first), Instant.ofEpochMilli(window.last))
         val origin = setOf(DataOrigin(pkg))
         val events = mutableListOf<PulseEvent>()
@@ -125,31 +124,51 @@ object HealthConnectSourceImporter {
         }
         step("steps") {
             if (can(StepsRecord::class)) {
-                val withDistance = can(DistanceRecord::class)
-                val metrics = buildSet {
-                    add(StepsRecord.COUNT_TOTAL)
-                    if (withDistance) add(DistanceRecord.DISTANCE_TOTAL)
+                // Raw records, not Health Connect's aggregate: an aggregate leaves out any app that
+                // isn't in the user's Activity priority list, even with this origin filter, and read
+                // the source's steps as 0 (HealthConnectSpread).
+                val stepSpans = mutableListOf<HealthConnectSpread.Span>()
+                readAll(client, StepsRecord::class, range, origin) { r ->
+                    stepSpans += HealthConnectSpread.Span(r.startTime.toEpochMilli(), r.endTime.toEpochMilli(), r.count.toDouble())
                 }
-                // A week per request keeps each response to a few hundred 15-minute groups.
-                var from = window.first / 900_000L * 900_000L
-                while (from < window.last) {
-                    val to = minOf(window.last, from + 7 * 86_400_000L)
-                    client.aggregateGroupByDuration(
-                        AggregateGroupByDurationRequest(
-                            metrics = metrics,
-                            timeRangeFilter = TimeRangeFilter.between(Instant.ofEpochMilli(from), Instant.ofEpochMilli(to)),
-                            timeRangeSlicer = Duration.ofMinutes(15),
-                            dataOriginFilter = origin,
-                        ),
-                    ).forEach { g ->
-                        val steps = g.result[StepsRecord.COUNT_TOTAL] ?: 0L
-                        val meters = if (withDistance) g.result[DistanceRecord.DISTANCE_TOTAL]?.inMeters ?: 0.0 else 0.0
-                        if (steps > 0 || meters > 0) {
-                            events += PulseEvent.ActivityBucket(g.startTime, steps.toInt().coerceAtMost(50_000), meters)
-                        }
+                val distanceSpans = mutableListOf<HealthConnectSpread.Span>()
+                if (can(DistanceRecord::class)) readAll(client, DistanceRecord::class, range, origin) { r ->
+                    distanceSpans += HealthConnectSpread.Span(r.startTime.toEpochMilli(), r.endTime.toEpochMilli(), r.distance.inMeters)
+                }
+                val edges = HealthConnectSpread.grid(window.first, window.last, 900_000L)
+                val steps = HealthConnectSpread.spread(stepSpans, edges)
+                val meters = HealthConnectSpread.spread(distanceSpans, edges)
+                for (i in steps.indices) {
+                    val s = kotlin.math.round(steps[i]).toInt()
+                    if (s > 0 || meters[i] > 0.5) {
+                        events += PulseEvent.ActivityBucket(Instant.ofEpochMilli(edges[i]), s.coerceAtMost(50_000), meters[i])
                     }
-                    from = to
                 }
+            }
+        }
+
+        // A history pass must not overwrite what the app already holds from before this source
+        // (a ring's days): AGENTS.md "Connecting must never delete stored history". Days with
+        // stored real steps or a night are left as they are; the rest of the year is filled in.
+        if (history) {
+            val zone = ZoneId.systemDefault()
+            val recentFrom = now - HealthConnectSource.FIRST_IMPORT_DAYS * 86_400_000L
+            val held = db.activityDailyDao().recentReal(limit = (HealthConnectSource.HISTORY_DAYS + 2).toInt())
+                .filter { it.steps > 0 && it.date < recentFrom }.map { it.date }.toSet() +
+                db.sleepSessionDao().inRangeReal(window.first, recentFrom).flatMap {
+                    // A night belongs to both its evening and its morning: a source night stored
+                    // under either would land on the ring's.
+                    listOf(com.pulseloop.util.TimeUtil.startOfDayLocal(it.startAt), com.pulseloop.util.TimeUtil.startOfDayLocal(it.endAt))
+                }
+            fun dayOf(t: Instant) = t.atZone(zone).toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli()
+            events.removeAll { e ->
+                val at = when (e) {
+                    is PulseEvent.ActivityBucket -> e.timestamp
+                    is PulseEvent.HistoryMeasurement -> e.timestamp
+                    is PulseEvent.SleepTimeline -> e.timestamp
+                    else -> null
+                } ?: return@removeAll false
+                at.toEpochMilli() < recentFrom && dayOf(at) in held
             }
         }
 
@@ -158,27 +177,30 @@ object HealthConnectSourceImporter {
 
         // After the buckets, so the day rows exist and carry the device's own calorie figure.
         step("calories") {
-            val metric = when {
-                can(TotalCaloriesBurnedRecord::class) -> TotalCaloriesBurnedRecord.ENERGY_TOTAL
-                can(ActiveCaloriesBurnedRecord::class) -> ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL
-                else -> null
-            }
-            if (metric != null) {
+            val totalOk = can(TotalCaloriesBurnedRecord::class)
+            if (totalOk || can(ActiveCaloriesBurnedRecord::class)) {
+                // Raw records spread over local days, for the same priority-list reason as steps.
+                val spans = mutableListOf<HealthConnectSpread.Span>()
+                if (totalOk) readAll(client, TotalCaloriesBurnedRecord::class, range, origin) { r ->
+                    spans += HealthConnectSpread.Span(r.startTime.toEpochMilli(), r.endTime.toEpochMilli(), r.energy.inKilocalories)
+                } else readAll(client, ActiveCaloriesBurnedRecord::class, range, origin) { r ->
+                    spans += HealthConnectSpread.Span(r.startTime.toEpochMilli(), r.endTime.toEpochMilli(), r.energy.inKilocalories)
+                }
                 val zone = ZoneId.systemDefault()
-                val fromDay = Instant.ofEpochMilli(window.first).atZone(zone).toLocalDate()
-                val toDay = Instant.ofEpochMilli(window.last).atZone(zone).toLocalDate().plusDays(1)
-                client.aggregateGroupByPeriod(
-                    AggregateGroupByPeriodRequest(
-                        metrics = setOf(metric),
-                        timeRangeFilter = TimeRangeFilter.between(fromDay.atStartOfDay(), LocalDateTime.of(toDay, java.time.LocalTime.MIDNIGHT)),
-                        timeRangeSlicer = Period.ofDays(1),
-                        dataOriginFilter = origin,
-                    ),
-                ).forEach { g ->
-                    val kcal = g.result[metric]?.inKilocalories ?: return@forEach
-                    if (kcal <= 0 || kcal > 20_000) return@forEach
-                    val day = g.startTime.toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli()
+                val firstDay = Instant.ofEpochMilli(window.first).atZone(zone).toLocalDate()
+                val lastDay = Instant.ofEpochMilli(window.last).atZone(zone).toLocalDate()
+                val edges = generateSequence(firstDay) { it.plusDays(1) }.takeWhile { !it.isAfter(lastDay.plusDays(1)) }
+                    .map { it.atStartOfDay(zone).toInstant().toEpochMilli() }.toList()
+                val perDay = HealthConnectSpread.spread(spans, edges)
+                val recentFrom = now - HealthConnectSource.FIRST_IMPORT_DAYS * 86_400_000L
+                for (k in perDay.indices) {
+                    val kcal = perDay[k]
+                    if (kcal <= 0 || kcal > 20_000) continue
+                    val day = edges[k]
                     val existing = db.activityDailyDao().byDay(day)
+                    // A history pass leaves a day the app already held as it was.
+                    if (history && day < recentFrom && existing != null && existing.source != HealthConnectSource.ACTIVITY_SOURCE &&
+                        (existing.steps > 0 || existing.calories != null)) continue
                     db.activityDailyDao().upsert(
                         (existing ?: ActivityDailyEntity(date = day)).copy(
                             calories = kcal,
@@ -238,9 +260,13 @@ object HealthConnectSourceImporter {
         }
 
         val total = stored + workouts
-        val error = failures.takeIf { it.size >= 6 }?.let { "Couldn't read ${it.joinToString(", ")}" }
+        val error = failures.takeIf { it.isNotEmpty() }?.let { "Couldn't read ${it.joinToString(", ")}" }
+        // The watermark only moves on a clean pass. It used to move whenever fewer than six types
+        // failed, so a type that failed once (a background quota, a timeout) lost every day older
+        // than the next pass's three-day overlap for good.
         HealthConnectSource.recordPass(context, now, total, error)
-        return if (error != null) Outcome.Failed(error) else Outcome.Done(total)
+        if (history && error == null) HealthConnectSource.markHistoryImported(context)
+        return if (error != null && failures.size >= 6) Outcome.Failed(error) else Outcome.Done(total)
     }
 
     private suspend fun <T : Record> readAll(

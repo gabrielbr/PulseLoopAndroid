@@ -1197,6 +1197,15 @@ and each one fails silently if broken:
 
 It is exclusive with a paired ring: a `DeviceIdentified` turns it off.
 
+- **Read records, never Health Connect's aggregates.** `aggregate` and its grouped forms count only
+  apps in the user's data-priority list, whatever the `DataOrigin` filter says, so a watch whose
+  app wasn't in the Activity list imported 0 steps while heart rate and sleep (read as records)
+  worked. Steps, distance, calories and an `hc-` workout's figures are read raw and shared over
+  time by overlap (`HealthConnectSpread`).
+- **The first pass reaches back a year, once, and never over a ring's days.** With
+  `READ_HEALTH_DATA_HISTORY` it reads `HISTORY_DAYS`; a day older than 30 days that already holds a
+  night or real steps is skipped. The watermark moves only after a clean pass.
+
 ## Claude as the coach: the Messages API, translated
 
 **Read this before touching `coach/anthropic/`.** `AnthropicClient` runs the coach on Claude with

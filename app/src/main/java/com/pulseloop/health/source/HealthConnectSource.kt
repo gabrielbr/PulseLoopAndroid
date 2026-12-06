@@ -44,6 +44,10 @@ object HealthConnectSource {
     const val FIRST_IMPORT_DAYS = 30L
     /** Later passes re-read this much, because source apps write late (a night lands in the morning). */
     const val OVERLAP_DAYS = 3L
+    /** How far one history pass reaches once Health Connect lets the app read past the 30 days. */
+    const val HISTORY_DAYS = 365L
+    /** Health Connect's permission to read data older than 30 days before the first grant. */
+    val HISTORY_PERMISSION: String = HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY
 
     /** Source rows' marker in `activity_daily.source`, so the device's own calorie figure is used. */
     const val ACTIVITY_SOURCE = "health_connect"
@@ -83,7 +87,7 @@ object HealthConnectSource {
         val changed = sourcePackage(c) != packageName
         prefs(c).edit().putBoolean("enabled", true).putString("package", packageName).apply {
             // A different source starts from a full window, not the old one's watermark.
-            if (changed) remove("lastImportAt").remove("seenWorkouts")
+            if (changed) remove("lastImportAt").remove("seenWorkouts").remove("historyImported")
         }.apply()
         cachedEnabled = true
         activeSource(c); active?.value = packageName
@@ -103,6 +107,13 @@ object HealthConnectSource {
             if (error == null) putLong("lastImportAt", at).putInt("lastImportCount", count).remove("lastError")
             else putString("lastError", error)
         }.apply()
+    }
+
+    /** Whether the one-year history pass has run for this source (needs [HISTORY_PERMISSION]). */
+    fun historyImported(c: Context): Boolean = prefs(c).getBoolean("historyImported", false)
+
+    internal fun markHistoryImported(c: Context) {
+        prefs(c).edit().putBoolean("historyImported", true).apply()
     }
 
     /** Workouts already imported once; the user deleting one must not bring it back. */
@@ -126,8 +137,12 @@ object HealthConnectSource {
         HealthPermission.getReadPermission(MenstruationPeriodRecord::class),
     )
 
-    /** What the screen asks for: the reads, plus background reading so imports run with the app closed. */
-    val request: Set<String> = readPermissions + HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND
+    /**
+     * What the screen asks for: the reads, background reading so imports run with the app closed, and
+     * history so the first import can reach back a year rather than 30 days. A Health Connect
+     * without the history feature leaves that one out of its sheet.
+     */
+    val request: Set<String> = readPermissions + HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND + HISTORY_PERMISSION
 
     fun canReadInBackground(granted: Set<String>): Boolean =
         HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND in granted

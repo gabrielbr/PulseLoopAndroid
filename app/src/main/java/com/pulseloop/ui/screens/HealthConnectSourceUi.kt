@@ -123,7 +123,15 @@ fun HealthConnectSourceContent(onEnabled: (() -> Unit)? = null) {
         }
     }
 
+    // Health Connect only offers the history permission where the feature exists; elsewhere it
+    // would read as a permission forever "missing".
+    var historySupported by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
+        historySupported = runCatching {
+            androidx.health.connect.client.HealthConnectClient.getOrCreate(context).features.getFeatureStatus(
+                androidx.health.connect.client.HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_HISTORY,
+            ) == androidx.health.connect.client.HealthConnectFeatures.FEATURE_STATUS_AVAILABLE
+        }.getOrDefault(false)
         val got = ReferenceSourceScanner.grantedPermissions(context)
         granted = got
         if (got.any { it in HealthConnectSource.readPermissions } && !enabled) doScan()
@@ -137,7 +145,8 @@ fun HealthConnectSourceContent(onEnabled: (() -> Unit)? = null) {
     }
     val loaded = granted != null && ringLoad != null
     val canRead = granted.orEmpty().any { it in HealthConnectSource.readPermissions }
-    val missing = HealthConnectSource.request - granted.orEmpty()
+    val missing = HealthConnectSource.request - granted.orEmpty() -
+        (if (historySupported) emptySet() else setOf(HealthConnectSource.HISTORY_PERMISSION))
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         AccuracyCard {
@@ -186,6 +195,14 @@ fun HealthConnectSourceContent(onEnabled: (() -> Unit)? = null) {
                 )
                 if (canRead && !HealthConnectSource.canReadInBackground(granted.orEmpty())) {
                     Text(tr("Allow background access so imports also run while PulseLoop is closed."), fontSize = 12.sp, color = PulseColors.warning)
+                }
+                // Without it Health Connect serves only the 30 days before access was first given.
+                if (canRead && historySupported && HealthConnectSource.HISTORY_PERMISSION !in granted.orEmpty()) {
+                    Text(tr("Allow past data to bring in the last year, not just the last 30 days."), fontSize = 12.sp, color = PulseColors.warning)
+                }
+                val lastError = remember(refresh) { HealthConnectSource.lastError(context) }
+                if (lastError != null) {
+                    Text(tr("Some data couldn't be read on the last try. PulseLoop will read those days again."), fontSize = 12.sp, color = PulseColors.warning)
                 }
                 // FlowRow: the two translated button labels plus the spinner overflow a phone's card width.
                 FlowRow(

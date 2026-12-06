@@ -4,14 +4,12 @@ import android.content.Context
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.ExerciseSessionRecord
-import androidx.health.connect.client.aggregate.AggregateMetric
 import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
 import androidx.health.connect.client.records.DistanceRecord
 import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.OxygenSaturationRecord
 import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
-import androidx.health.connect.client.request.AggregateRequest
 import androidx.health.connect.client.records.metadata.DataOrigin
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
@@ -160,19 +158,29 @@ object OtherDeviceWorkouts {
             if (can(OxygenSaturationRecord::class)) readAll(client, OxygenSaturationRecord::class, range, origin) { r ->
                 if (r.time.toEpochMilli() in from..to) spo2 += r.percentage.value
             }
-            // Totals through the aggregate API, which counts only the part of each record inside
-            // the window (a watch writes steps and calories as intervals that can straddle it).
-            suspend fun <T : Any> total(type: kotlin.reflect.KClass<out androidx.health.connect.client.records.Record>, metric: AggregateMetric<T>): T? =
-                if (!can(type)) null else runCatching {
-                    client.aggregate(AggregateRequest(setOf(metric), range, origin))[metric]
-                }.getOrNull()
+            // Totals from raw records, each counted only for its share inside the window. Not the
+            // aggregate API: it leaves out apps outside the user's Health Connect priority list, even
+            // with this origin filter, and read Health Sync's steps as 0 (HealthConnectSpread).
+            val bounds = listOf(from, to)
+            suspend fun <T : androidx.health.connect.client.records.Record> total(
+                type: kotlin.reflect.KClass<T>, value: (T) -> Triple<Long, Long, Double>,
+            ): Double? {
+                if (!can(type)) return null
+                val spans = mutableListOf<com.pulseloop.health.source.HealthConnectSpread.Span>()
+                readAll(client, type, range, origin) { r ->
+                    val (a, b, v) = value(r)
+                    spans += com.pulseloop.health.source.HealthConnectSpread.Span(a, b, v)
+                }
+                return com.pulseloop.health.source.HealthConnectSpread.spread(spans, bounds)[0].takeIf { it > 0 }
+            }
             DeviceWorkout(
                 app = HealthConnectSource.label(c, pkg),
                 heart = heart.sortedBy { it.atMs },
-                totalKcal = total(TotalCaloriesBurnedRecord::class, TotalCaloriesBurnedRecord.ENERGY_TOTAL)?.inKilocalories?.takeIf { it > 0 },
-                activeKcal = total(ActiveCaloriesBurnedRecord::class, ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL)?.inKilocalories?.takeIf { it > 0 },
-                steps = total(StepsRecord::class, StepsRecord.COUNT_TOTAL)?.toInt()?.takeIf { it > 0 },
-                distanceMeters = total(DistanceRecord::class, DistanceRecord.DISTANCE_TOTAL)?.inMeters?.takeIf { it > 0 },
+                totalKcal = total(TotalCaloriesBurnedRecord::class) { Triple(it.startTime.toEpochMilli(), it.endTime.toEpochMilli(), it.energy.inKilocalories) },
+                activeKcal = total(ActiveCaloriesBurnedRecord::class) { Triple(it.startTime.toEpochMilli(), it.endTime.toEpochMilli(), it.energy.inKilocalories) },
+                steps = total(StepsRecord::class) { Triple(it.startTime.toEpochMilli(), it.endTime.toEpochMilli(), it.count.toDouble()) }
+                    ?.let { kotlin.math.round(it).toInt() }?.takeIf { it > 0 },
+                distanceMeters = total(DistanceRecord::class) { Triple(it.startTime.toEpochMilli(), it.endTime.toEpochMilli(), it.distance.inMeters) },
                 spo2 = spo2,
             ).takeUnless { it.isEmpty }
         }.getOrNull()
