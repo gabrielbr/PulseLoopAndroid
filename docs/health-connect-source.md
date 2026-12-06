@@ -27,15 +27,25 @@ ids, tombstones, the sleep reconcile and the bucket sums all behave exactly as f
 | Oxygen saturation | `HistoryMeasurement(SPO2)` |
 | Respiratory rate | `HistoryMeasurement(RESPIRATORY_RATE)` |
 | Sleep session + stages | `SleepTimeline`, one stage per minute, `completeSession = true` |
-| Steps + distance | 15-minute aggregates → `ActivityBucket` |
+| Steps + distance | raw records, shared over 15-minute slots by overlap → `ActivityBucket` |
 | Total (else active) calories | the day's `activity_daily.calories`, `source = "health_connect"` |
 | Exercise sessions | finished `activity_sessions`, id `hc-<record id>`, imported once |
 | Menstruation periods | `periods`, unless one is logged within 2 days of the start |
 
-The first pass reads 30 days, the most Health Connect serves before the first grant. Later passes
-re-read from 3 days before the last one, because source apps write late (a night lands in the
-morning). Passes run hourly in the background (with the background-read permission), and whenever
-the app comes to the foreground.
+The first pass reads a year (`HISTORY_DAYS`) when the user allowed past data
+(`READ_HEALTH_DATA_HISTORY`); without it Health Connect serves only the 30 days before the first
+grant. That year is read once (`historyImported`); on it, a day older than 30 days that already
+holds a night or real steps keeps what it has, so a ring's stored history is never overwritten.
+Later passes re-read from 3 days before the last one, because source apps write late (a night lands
+in the morning). The watermark only moves after a pass where every type read cleanly, so a failed
+type is read again next time. Passes run hourly in the background (with the background-read
+permission), and whenever the app comes to the foreground.
+
+**Never use Health Connect's aggregate calls here.** `aggregate` and its grouped forms count only
+apps in the user's Health Connect data-priority list, even with a `DataOrigin` filter: a watch
+whose app (or bridge, such as Health Sync) isn't in the Activity priority list came back as 0
+steps. Read the records and spread them (`HealthConnectSpread`); the same goes for a workout's
+figures in `OtherDeviceWorkouts.recorded`.
 
 ## Rules
 
