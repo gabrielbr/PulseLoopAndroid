@@ -28,7 +28,7 @@ ids, tombstones, the sleep reconcile and the bucket sums all behave exactly as f
 | Respiratory rate | `HistoryMeasurement(RESPIRATORY_RATE)` |
 | Sleep session + stages | `SleepTimeline`, one stage per minute, `completeSession = true` |
 | Steps + distance | raw records, shared over 15-minute slots by overlap → `ActivityBucket` |
-| Total (else active) calories | the day's `activity_daily.calories`, `source = "health_connect"` |
+| Total (else active) calories | the day's `activity_daily.calories`, `source = "health_connect"`, read from the day's start and counted only up to now (an app that writes the whole day's resting burn in the morning would otherwise read ~2,000 kcal at 7 am); a later step bucket keeps that source, so the figure stays shown, and a day with none gets the app's own estimate |
 | Exercise sessions | finished `activity_sessions`, id `hc-<record id>`, imported once |
 | Menstruation periods | `periods`, unless one is logged within 2 days of the start |
 

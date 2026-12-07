@@ -601,7 +601,11 @@ class EventPersistenceSubscriber(
             (existing ?: ActivityDailyEntity(date = dayStart, source = "ring_history")).copy(
                 steps = if (ratchet) maxOf(existing!!.steps, totalSteps) else totalSteps,
                 distanceMeters = if (ratchet) maxOf(existing!!.distanceMeters, totalDistance) else totalDistance,
-                source = if (ratchet) existing!!.source else "ring_history",
+                // A Health Connect source's day keeps its source, so the calories it carries stay
+                // shown: "ring_history" marks a day's calorie field as unverified and hides it.
+                source = if (ratchet || existing?.source == com.pulseloop.health.source.HealthConnectSource.ACTIVITY_SOURCE) {
+                    existing!!.source
+                } else "ring_history",
                 syncedAt = System.currentTimeMillis(),
                 updatedAt = System.currentTimeMillis(),
             )
