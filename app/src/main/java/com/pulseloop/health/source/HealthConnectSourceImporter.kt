@@ -180,17 +180,23 @@ object HealthConnectSourceImporter {
             val totalOk = can(TotalCaloriesBurnedRecord::class)
             if (totalOk || can(ActiveCaloriesBurnedRecord::class)) {
                 // Raw records spread over local days, for the same priority-list reason as steps.
-                val spans = mutableListOf<HealthConnectSpread.Span>()
-                if (totalOk) readAll(client, TotalCaloriesBurnedRecord::class, range, origin) { r ->
-                    spans += HealthConnectSpread.Span(r.startTime.toEpochMilli(), r.endTime.toEpochMilli(), r.energy.inKilocalories)
-                } else readAll(client, ActiveCaloriesBurnedRecord::class, range, origin) { r ->
-                    spans += HealthConnectSpread.Span(r.startTime.toEpochMilli(), r.endTime.toEpochMilli(), r.energy.inKilocalories)
-                }
+                // Read from the start of the window's first day: a day's figure replaces the stored
+                // one, so a day read from its middle would be cut to the part inside the window.
                 val zone = ZoneId.systemDefault()
                 val firstDay = Instant.ofEpochMilli(window.first).atZone(zone).toLocalDate()
                 val lastDay = Instant.ofEpochMilli(window.last).atZone(zone).toLocalDate()
-                val edges = generateSequence(firstDay) { it.plusDays(1) }.takeWhile { !it.isAfter(lastDay.plusDays(1)) }
-                    .map { it.atStartOfDay(zone).toInstant().toEpochMilli() }.toList()
+                val dayRange = TimeRangeFilter.between(firstDay.atStartOfDay(zone).toInstant(), Instant.ofEpochMilli(window.last))
+                val spans = mutableListOf<HealthConnectSpread.Span>()
+                if (totalOk) readAll(client, TotalCaloriesBurnedRecord::class, dayRange, origin) { r ->
+                    spans += HealthConnectSpread.Span(r.startTime.toEpochMilli(), r.endTime.toEpochMilli(), r.energy.inKilocalories)
+                } else readAll(client, ActiveCaloriesBurnedRecord::class, dayRange, origin) { r ->
+                    spans += HealthConnectSpread.Span(r.startTime.toEpochMilli(), r.endTime.toEpochMilli(), r.energy.inKilocalories)
+                }
+                // Today ends at now, not midnight: some apps (Health Sync) write the whole day's
+                // resting burn in the morning, which read as ~2,000 kcal at 7 am. Only the part of a
+                // record that has already happened counts.
+                val edges = generateSequence(firstDay) { it.plusDays(1) }.takeWhile { !it.isAfter(lastDay) }
+                    .map { it.atStartOfDay(zone).toInstant().toEpochMilli() }.toList() + window.last
                 val perDay = HealthConnectSpread.spread(spans, edges)
                 val recentFrom = now - HealthConnectSource.FIRST_IMPORT_DAYS * 86_400_000L
                 for (k in perDay.indices) {
@@ -208,6 +214,15 @@ object HealthConnectSourceImporter {
                             syncedAt = now,
                             updatedAt = now,
                         ),
+                    )
+                }
+            }
+            // A day the source sent no calories for gets the app's own estimate, as a ring's does.
+            db.userProfileDao().get()?.let { p ->
+                val profile = com.pulseloop.service.DailyCalorieEstimator.profileOf(p)
+                for (d in 0 until 8) {
+                    com.pulseloop.service.DailyCalorieEstimator.recompute(
+                        com.pulseloop.util.TimeUtil.startOfDayLocal(now - d * 86_400_000L), db, profile,
                     )
                 }
             }
